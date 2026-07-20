@@ -1,0 +1,69 @@
+name: Coletar vagas
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Executar com fixtures sem gravar no Firestore
+        required: true
+        default: true
+        type: boolean
+  schedule:
+    - cron: '17 9 * * 1'
+      timezone: America/Sao_Paulo
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: collect-jobs
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+      ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+      ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+      JOOBLE_API_KEY: ${{ secrets.JOOBLE_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      AI_CLASSIFICATION_ENABLED: ${{ vars.AI_CLASSIFICATION_ENABLED || 'false' }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-5.6-luna' }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Validar coletor
+        run: |
+          npm run typecheck
+          npm run test:collector
+      - name: Autenticar no Google Cloud por OIDC
+        if: env.DRY_RUN != 'true'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - name: Executar coleta
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run collect:dry
+          else
+            npm run collect
+          fi
+      - name: Resumo
+        if: always()
+        run: |
+          {
+            echo "## Radar Tech Jobs — coleta"
+            echo "- Evento: ${{ github.event_name }}"
+            echo "- Dry run: $DRY_RUN"
+            echo "- Status: ${{ job.status }}"
+            echo "- Execução: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } >> "$GITHUB_STEP_SUMMARY"
